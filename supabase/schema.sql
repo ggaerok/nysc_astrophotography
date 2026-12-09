@@ -987,3 +987,55 @@ revoke execute on function public.kick_all(uuid) from public, anon;
 grant  execute on function public.kick_all(uuid) to authenticated;
 revoke execute on function public.room_flags(uuid) from public;
 grant  execute on function public.room_flags(uuid) to anon, authenticated;
+
+-- v3.3: 사진 보관함 + 새 방 기본값(채팅 금지)
+-- 새 방은 '채팅 금지' 상태로 시작 (사진 전송·입장은 허용)
+alter table public.rooms alter column chat_locked set default true;
+
+-- 보관한 사진: 채팅 종료/사진 일괄 삭제에서 제외되며 로그인 후 방 목록 화면에서 내려받기·삭제 가능
+create table if not exists public.photo_archive (
+  id            bigint generated always as identity primary key,
+  path          text not null unique,          -- photos 버킷 안의 archive/ 폴더
+  thumb_path    text not null,
+  nickname      text not null,
+  group_name    text,
+  operator_name text,
+  slot          smallint,
+  size_bytes    int not null,
+  thumb_bytes   int not null,
+  photo_at      timestamptz not null,
+  archived_at   timestamptz not null default now()
+);
+alter table public.photo_archive enable row level security;
+revoke all on public.photo_archive from anon;
+grant select, delete on public.photo_archive to authenticated;
+drop policy if exists archive_admin on public.photo_archive;
+create policy archive_admin on public.photo_archive for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+
+-- archive/ 폴더의 파일은 로그인한 운영자 누구나 이동·열람·삭제
+drop policy if exists "photos archive admin" on storage.objects;
+create policy "photos archive admin" on storage.objects for all to authenticated
+  using (bucket_id = 'photos' and (storage.foldername(name))[1] = 'archive' and public.is_admin())
+  with check (bucket_id = 'photos' and (storage.foldername(name))[1] = 'archive' and public.is_admin());
+
+-- 사진 한 장을 보관함으로: (파일은 클라이언트가 먼저 archive/ 로 이동) 기록만 옮긴다
+create or replace function public.archive_photo(p_photo bigint, p_path text, p_thumb text)
+returns bigint language plpgsql security definer set search_path = public as $$
+declare p public.photos; r public.rooms; aid bigint;
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  select * into p from public.photos where id = p_photo;
+  if not found then raise exception 'not_found'; end if;
+  if not public.is_room_owner(p.room_id) then raise exception 'forbidden'; end if;
+  if p_path !~ '^archive/[A-Za-z0-9_.-]+$' or p_thumb !~ '^archive/[A-Za-z0-9_.-]+$' then raise exception 'bad_path'; end if;
+  select * into r from public.rooms where id = p.room_id;
+  insert into public.photo_archive (path, thumb_path, nickname, group_name, operator_name, slot, size_bytes, thumb_bytes, photo_at)
+  values (p_path, p_thumb, p.nickname, r.name, r.operator_name, r.slot, p.size_bytes, p.thumb_bytes, p.created_at)
+  returning id into aid;
+  delete from public.photos where id = p_photo;
+  return aid;
+end;
+$$;
+revoke all on function public.archive_photo(bigint, text, text) from public, anon;
+grant execute on function public.archive_photo(bigint, text, text) to authenticated;
