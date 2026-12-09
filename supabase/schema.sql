@@ -485,3 +485,324 @@ begin
     alter publication supabase_realtime add table public.photos;
   end if;
 end $$;
+
+
+-- ===== v3: 채팅방 최대 5개 (방 번호 1~5 고정), 한 계정으로 PC 여러 대가 각자 다른 방을 운영 =====
+-- 운영자 구분: 로그인 접속 식별값(JWT session_id). 방을 열면 방에 기록되고, 그 방의 관리 동작은 그 접속만 가능.
+-- 무료 플랜 사용량(usage_monthly)은 모든 방이 공유한다.
+
+alter table public.rooms add column if not exists slot smallint;
+alter table public.rooms add column if not exists owner_session text;
+alter table public.rooms add column if not exists owner_seen timestamptz not null default now();
+
+-- 예전 방식의 종료된 방 기록 정리, 열려 있던 방은 번호 부여
+delete from public.rooms where status <> 'open';
+update public.rooms r set slot = x.n
+  from (select id, row_number() over (order by created_at)::smallint as n from public.rooms where slot is null) x
+  where r.id = x.id;
+alter table public.rooms alter column slot set not null;
+alter table public.rooms drop constraint if exists rooms_slot_check;
+alter table public.rooms add  constraint rooms_slot_check check (slot between 1 and 5);
+drop index if exists public.rooms_one_open;
+create unique index if not exists rooms_slot_open on public.rooms (slot) where status = 'open';
+
+-- ---------- 운영자 식별 ----------
+create or replace function public.my_session() returns text
+language sql stable set search_path = public as $$
+  select nullif(auth.jwt() ->> 'session_id', '');
+$$;
+
+create or replace function public.is_room_owner(p_room uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_admin()
+     and exists (select 1 from public.rooms r
+                 where r.id = p_room and r.owner_session is not null and r.owner_session = public.my_session());
+$$;
+
+create or replace function public.is_room_owner_path(p_room text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if p_room is null or p_room !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then return false; end if;
+  return public.is_room_owner(p_room::uuid);
+end;
+$$;
+
+-- 방의 실시간 수신자 수 추정(접속 중인 사용자, 최소 1) — 사용량 추정에 사용
+create or replace function public.room_recipients(p_room uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select greatest(1, count(*))::int from public.participants
+  where room_id = p_room and status = 'in' and last_seen > now() - interval '90 seconds';
+$$;
+
+-- ---------- 방 5칸 현황 / 열기 / 이어받기 / 소유 유지 ----------
+create or replace function public.list_rooms() returns json
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  return (
+    select json_agg(json_build_object(
+        'slot', s.n,
+        'room_id', r.id,
+        'name', r.name,
+        'created_at', r.created_at,
+        'online', (select count(*) from public.participants p
+                   where p.room_id = r.id and p.status = 'in' and p.last_seen > now() - interval '60 seconds'),
+        'owner_active', coalesce(r.owner_seen > now() - interval '60 seconds', false),
+        'mine', coalesce(r.owner_session = public.my_session(), false)
+      ) order by s.n)
+    from generate_series(1, 5) as s(n)
+    left join public.rooms r on r.slot = s.n and r.status = 'open'
+  );
+end;
+$$;
+
+create or replace function public.open_room(p_slot int, p_name text, p_token text) returns json
+language plpgsql security definer set search_path = public as $$
+declare
+  r  public.rooms;
+  nm text := btrim(coalesce(p_name, ''));
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  if public.my_session() is null then raise exception 'no_session'; end if;
+  if p_slot is null or p_slot < 1 or p_slot > 5 then raise exception 'bad_slot'; end if;
+  if char_length(nm) < 1 or char_length(nm) > 50 then raise exception 'bad_name'; end if;
+  begin
+    insert into public.rooms (name, token, slot, owner_session, owner_seen)
+    values (nm, p_token, p_slot::smallint, public.my_session(), now())
+    returning * into r;
+  exception when unique_violation then
+    raise exception 'slot_taken';
+  end;
+  return row_to_json(r);
+end;
+$$;
+
+create or replace function public.claim_room(p_room uuid, p_force boolean default false) returns json
+language plpgsql security definer set search_path = public as $$
+declare r public.rooms;
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  if public.my_session() is null then raise exception 'no_session'; end if;
+  select * into r from public.rooms where id = p_room and status = 'open' for update;
+  if not found then return json_build_object('ok', false, 'reason', 'gone'); end if;
+  if r.owner_session is distinct from public.my_session()
+     and r.owner_seen > now() - interval '60 seconds'
+     and not coalesce(p_force, false) then
+    return json_build_object('ok', false, 'reason', 'busy');
+  end if;
+  update public.rooms set owner_session = public.my_session(), owner_seen = now()
+    where id = p_room returning * into r;
+  return json_build_object('ok', true, 'room', row_to_json(r));
+end;
+$$;
+
+create or replace function public.touch_room(p_room uuid) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  update public.rooms set owner_seen = now() where id = p_room and owner_session = public.my_session();
+  if found then return 'ok'; end if;
+  if exists (select 1 from public.rooms where id = p_room) then return 'lost'; end if;
+  return 'gone';
+end;
+$$;
+
+-- ---------- 방 단위 관리 동작: 그 방의 운영자만 ----------
+create or replace function public.get_participants(p_room uuid) returns json
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_room_owner(p_room) then raise exception 'forbidden'; end if;
+  return (
+    select coalesce(json_agg(json_build_object(
+        'client_id', client_id, 'affiliation', affiliation, 'name', name, 'status', status,
+        'online', (status = 'in' and last_seen > now() - interval '60 seconds')
+      ) order by (status = 'in' and last_seen > now() - interval '60 seconds') desc, joined_at), '[]'::json)
+    from public.participants where room_id = p_room
+  );
+end;
+$$;
+
+create or replace function public.kick_participant(p_room uuid, p_client uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare m text := public.cycle_key();
+begin
+  if not public.is_room_owner(p_room) then raise exception 'forbidden'; end if;
+  update public.participants set status = 'kicked' where room_id = p_room and client_id = p_client;
+  insert into public.usage_monthly (month, rt_messages) values (m, public.room_recipients(p_room) + 1)
+  on conflict (month) do update set rt_messages = public.usage_monthly.rt_messages + excluded.rt_messages;
+end;
+$$;
+
+-- 종료: 그 방의 채팅·참가자·사진 기록·방 이름을 모두 삭제(cascade). usage_monthly 는 유지.
+create or replace function public.close_room(p_room uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_room_owner(p_room) then raise exception 'forbidden'; end if;
+  delete from public.rooms where id = p_room;
+end;
+$$;
+
+-- ---------- 사용량: 모든 방 합산, 수신자 수는 실제 접속 인원 기준 ----------
+create or replace function public.messages_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  s    public.app_settings;
+  p    public.participants;
+  cnt  int;
+  used bigint;
+  rc   int := public.room_recipients(new.room_id);
+  m    text := public.cycle_key();
+begin
+  select * into s from public.app_settings where id = 1;
+
+  if new.sender = 'user' then
+    select * into p from public.participants where room_id = new.room_id and client_id = new.client_id;
+    if not found or p.status <> 'in' then raise exception 'not_participant'; end if;
+    new.nickname := left(p.affiliation || ' · ' || p.name, 50);
+
+    select count(*) into cnt from public.messages
+      where room_id = new.room_id and client_id = new.client_id and sender = 'user';
+    if cnt >= s.max_msgs_per_user then raise exception 'message_limit_user'; end if;
+
+    select coalesce(rt_messages, 0) into used from public.usage_monthly where month = m;
+    if coalesce(used, 0) + rc + 1 > s.rt_message_limit * s.rt_guard_ratio then
+      raise exception 'message_limit_month';
+    end if;
+  end if;
+
+  insert into public.usage_monthly (month, egress_bytes, rt_messages)
+  values (m, (octet_length(new.body) + octet_length(new.nickname) + 200)::bigint * rc, rc + 1)
+  on conflict (month) do update
+    set egress_bytes = public.usage_monthly.egress_bytes + excluded.egress_bytes,
+        rt_messages  = public.usage_monthly.rt_messages  + excluded.rt_messages;
+  return new;
+end;
+$$;
+
+-- 입장: 동시 접속 정원은 모든 방 합산(max_online), 최고 기록은 접속자 + 활성 운영자
+create or replace function public.join_room(p_room uuid, p_client uuid, p_affil text, p_name text)
+returns text language plpgsql security definer set search_path = public as $$
+declare
+  a text := btrim(coalesce(p_affil, ''));
+  n text := btrim(coalesce(p_name, ''));
+  s public.app_settings;
+  online int;
+  admins int;
+begin
+  if not public.is_room_open(p_room) then return 'closed'; end if;
+  if char_length(a) < 1 or char_length(a) > 20 or char_length(n) < 1 or char_length(n) > 20 then return 'invalid'; end if;
+  if p_client is null then return 'invalid'; end if;
+
+  if exists (
+    select 1 from public.participants
+    where room_id = p_room and status = 'kicked'
+      and (client_id = p_client or (lower(affiliation) = lower(a) and lower(name) = lower(n)))
+  ) then return 'kicked'; end if;
+
+  select * into s from public.app_settings where id = 1;
+  select count(*) into online from public.participants
+    where status = 'in' and last_seen > now() - interval '60 seconds'
+      and not (room_id = p_room and client_id = p_client);
+  select greatest(1, count(*)) into admins from public.rooms
+    where status = 'open' and owner_seen > now() - interval '60 seconds';
+  if online + admins >= 200 or online >= s.max_online then return 'full'; end if;
+
+  insert into public.participants (room_id, client_id, affiliation, name)
+  values (p_room, p_client, a, n)
+  on conflict (room_id, client_id) do update
+    set affiliation = excluded.affiliation, name = excluded.name, status = 'in', last_seen = now()
+    where public.participants.status <> 'kicked';
+
+  insert into public.usage_monthly (month, peak_conn) values (public.cycle_key(), online + 1 + admins)
+  on conflict (month) do update
+    set peak_conn = greatest(public.usage_monthly.peak_conn, excluded.peak_conn);
+  return 'ok';
+end;
+$$;
+
+create or replace function public.get_usage() returns json
+language plpgsql security definer set search_path = public, storage as $$
+declare
+  m  text := public.cycle_key();
+  u  public.usage_monthly;
+  s  public.app_settings;
+  st bigint;
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  select * into u from public.usage_monthly where month = m;
+  select * into s from public.app_settings where id = 1;
+  select coalesce(sum((metadata ->> 'size')::bigint), 0) into st
+    from storage.objects where bucket_id = 'photos';
+  return json_build_object(
+    'month', m,
+    'egress_bytes', coalesce(u.egress_bytes, 0),
+    'cached_bytes', coalesce(u.cached_bytes, 0),
+    'rt_messages', coalesce(u.rt_messages, 0),
+    'peak_conn', coalesce(u.peak_conn, 0),
+    'online_now', (select count(*) from public.participants where status = 'in' and last_seen > now() - interval '60 seconds'),
+    'admins_now', (select count(*) from public.rooms where status = 'open' and owner_seen > now() - interval '60 seconds'),
+    'rooms_open', (select count(*) from public.rooms where status = 'open'),
+    'synced_at', u.synced_at,
+    'storage_bytes', st,
+    'db_bytes', pg_database_size(current_database()),
+    'rt_limit', s.rt_message_limit,
+    'max_msgs', s.max_msgs_per_user,
+    'max_photos', s.max_photos_per_user
+  );
+end;
+$$;
+
+-- ---------- 권한 규칙(RLS): 방 단위로 그 방의 운영자만 ----------
+drop policy if exists rooms_admin on public.rooms;
+drop policy if exists rooms_owner_select on public.rooms;
+create policy rooms_owner_select on public.rooms for select to authenticated
+  using (public.is_room_owner(id));
+
+drop policy if exists participants_admin on public.participants;
+drop policy if exists participants_owner on public.participants;
+create policy participants_owner on public.participants for all to authenticated
+  using (public.is_room_owner(room_id)) with check (public.is_room_owner(room_id));
+
+drop policy if exists msg_admin on public.messages;
+drop policy if exists msg_owner on public.messages;
+create policy msg_owner on public.messages for all to authenticated
+  using (public.is_room_owner(room_id)) with check (public.is_room_owner(room_id));
+
+drop policy if exists photos_admin on public.photos;
+drop policy if exists photos_owner on public.photos;
+create policy photos_owner on public.photos for all to authenticated
+  using (public.is_room_owner(room_id)) with check (public.is_room_owner(room_id));
+
+drop policy if exists "photos admin all" on storage.objects;
+drop policy if exists "photos owner all" on storage.objects;
+create policy "photos owner all" on storage.objects for all to authenticated
+  using (bucket_id = 'photos' and public.is_room_owner_path((storage.foldername(name))[1]))
+  with check (bucket_id = 'photos' and public.is_room_owner_path((storage.foldername(name))[1]));
+
+-- ---------- 실행 권한 ----------
+revoke all on function public.list_rooms()                        from public, anon;
+revoke all on function public.open_room(int, text, text)          from public, anon;
+revoke all on function public.claim_room(uuid, boolean)           from public, anon;
+revoke all on function public.touch_room(uuid)                    from public, anon;
+revoke all on function public.is_room_owner(uuid)                 from public, anon;
+revoke all on function public.is_room_owner_path(text)            from public, anon;
+revoke all on function public.my_session()                        from public, anon;
+revoke all on function public.room_recipients(uuid)               from public, anon;
+grant execute on function public.list_rooms()                     to authenticated;
+grant execute on function public.open_room(int, text, text)       to authenticated;
+grant execute on function public.claim_room(uuid, boolean)        to authenticated;
+grant execute on function public.touch_room(uuid)                 to authenticated;
+grant execute on function public.is_room_owner(uuid)              to authenticated;
+grant execute on function public.is_room_owner_path(text)         to authenticated;
+grant execute on function public.my_session()                     to authenticated;
+grant execute on function public.room_recipients(uuid)            to authenticated;
+revoke execute on function public.messages_guard() from public, anon, authenticated;
+grant execute on function public.join_room(uuid, uuid, text, text) to anon, authenticated;
+revoke all on function public.get_usage()                         from public, anon;
+grant execute on function public.get_usage()                      to authenticated;
+revoke all on function public.get_participants(uuid)              from public, anon;
+grant execute on function public.get_participants(uuid)           to authenticated;
+revoke all on function public.kick_participant(uuid, uuid)        from public, anon;
+grant execute on function public.kick_participant(uuid, uuid)     to authenticated;
+revoke all on function public.close_room(uuid)                    from public, anon;
+grant execute on function public.close_room(uuid)                 to authenticated;
