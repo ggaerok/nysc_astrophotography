@@ -260,6 +260,8 @@ const seen = new Set(), counted = new Set();
 function toast(t, ms = 2600) { const e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { e.hidden = true; }, ms); }
 function fmtB(n) { if (n < 1e3) return n + ' B'; if (n < 1e6) return (n / 1e3).toFixed(1) + ' KB'; if (n < 1e9) return (n / 1e6).toFixed(1) + ' MB'; return (n / 1e9).toFixed(2) + ' GB'; }
 function pct(a, b) { return Math.min(999, (a / b) * 100); }
+const ROOM_NAMES = { 1: '멀티미디어 영상관', 2: '세미나실', 3: '팀미팅룸', 4: '소세미나실', 5: '예비 채널' };
+const rn = (n) => ROOM_NAMES[n] || ('채팅방 ' + n);
 function newToken() { const a = 'abcdefghijklmnopqrstuvwxyz0123456789'; const b = new Uint8Array(14); crypto.getRandomValues(b); return Array.from(b, (x) => a[x % 36]).join(''); }
 function mdhm(iso) { const d = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}/${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; }
 function hhmm(iso) { const d = iso ? new Date(iso) : new Date(); return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }); }
@@ -292,8 +294,8 @@ async function enterApp() {
 function renderRoom() {
   const on = !!room;
   $('lobby').hidden = on; $('layout').hidden = !on; $('liveBox').hidden = !on;
-  $('roomTitle').textContent = on ? `채팅방 ${room.slot}` : '채팅방 (최대 5개)';
-  $('badge').textContent = on ? `채팅방 ${room.slot} 운영 중` : '채팅방 선택'; $('badge').classList.toggle('open', on);
+  $('roomTitle').textContent = on ? rn(room.slot) : '채팅방 (최대 5개)';
+  $('badge').textContent = on ? `${rn(room.slot)} 운영 중` : '채팅방 선택'; $('badge').classList.toggle('open', on);
   $('say').disabled = !on; $('sayBtn').disabled = !on; $('wipeBtn').disabled = !on;
   if (on) { $('rname').textContent = room.name; $('rlink').value = `${location.origin}/c/${room.token}`; }
 }
@@ -304,7 +306,7 @@ function buildSlots() {
   const box = $('slotBox'); box.replaceChildren();
   for (const n of [1, 2, 3, 4, 5]) {
     const el = document.createElement('div'); el.className = 'slot';
-    el.innerHTML = '<div class="h"><span>채팅방 ' + n + '</span><span class="st"></span></div><div class="sub"></div><div class="row2"></div>';
+    el.innerHTML = '<div class="h"><span>' + rn(n) + '</span><span class="st"></span></div><div class="sub"></div><div class="row2"></div>';
     const row = el.querySelector('.row2');
     const inp = document.createElement('input'); inp.className = 'field'; inp.maxLength = 50; inp.placeholder = '단체명';
     const opi = document.createElement('input'); opi.className = 'field'; opi.maxLength = 30; opi.placeholder = '운영자 이름';
@@ -357,7 +359,7 @@ async function openSlot(n) {
   const { data, error } = await sb.rpc('open_room', { p_slot: n, p_name: name, p_operator: op, p_token: newToken() });
   e.bt.disabled = false;
   if (error) { toast(/slot_taken/.test(error.message || '') ? '방금 다른 PC가 이 번호를 열었습니다' : '채팅방을 열지 못했습니다: ' + (error.message || '')); loadSlots(); return; }
-  e.inp.value = ''; e.opi.value = ''; await enterRoom(data); toast(`채팅방 ${n}이 열렸습니다. 링크를 공유하세요.`);
+  e.inp.value = ''; e.opi.value = ''; await enterRoom(data); toast(`${rn(n)}이(가) 열렸습니다. 링크를 공유하세요.`);
 }
 async function takeRoom(s, force, silent) {
   if (force && !confirm(`'${s.name}' 방은 다른 PC가 운영 중입니다.\n이어받으면 그 PC는 이 방에서 제외됩니다. 계속할까요?`)) return;
@@ -370,14 +372,14 @@ async function takeRoom(s, force, silent) {
 // 운영자가 종료하지 않고 창을 닫은 방 등을, 다른 운영자가 일부러 강제 종료(방 이름을 직접 입력해야 진행)
 function forceClose(s) {
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  showModal(`<h3>채팅방 ${s.slot} 강제 종료</h3>
+  showModal(`<h3>${rn(s.slot)} 강제 종료</h3>
     <div>'<b>${esc(s.name)}</b>' 방은 <b>${s.owner_active ? '다른 PC가 운영 중' : '운영자가 없는 상태'}</b>입니다 (접속 ${s.online}명).<br>
     종료하면 채팅·참가자·사진이 <b>모두 삭제</b>되고 되돌릴 수 없습니다. 사용량 기록은 유지됩니다.</div>
     <div class="note" style="margin-top:12px">계속하려면 방 이름을 그대로 입력하세요.</div>
     <input id="fcName" class="field" style="margin-top:8px;width:100%" placeholder="${esc(s.name)}" autocomplete="off">`,
     [{ label: '취소', cls: 'ghost', fn: hideModal }, { label: '다음', cls: 'danger', fn: () => {
       showModal(`<h3>⚠ 마지막 확인</h3>
-        <div>정말 채팅방 ${s.slot} '<b>${esc(s.name)}</b>'을 <b>지금 바로 종료</b>할까요?<br>
+        <div>정말 ${rn(s.slot)} '<b>${esc(s.name)}</b>'을 <b>지금 바로 종료</b>할까요?<br>
         접속 중인 <b>${s.online}명</b>은 즉시 채팅이 끊기고, 모든 채팅·참가자·사진이 삭제됩니다.<br><b>되돌릴 수 없습니다.</b></div>`,
         [{ label: '아니요, 돌아가기', cls: 'ghost', fn: hideModal }, { label: '네, 강제 종료합니다', cls: 'danger', fn: async () => {
           const b2 = $('modalBox').querySelectorAll('.acts .btn'); b2.forEach((x) => (x.disabled = true));
