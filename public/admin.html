@@ -176,6 +176,7 @@ header h1{font-size:19px;margin:0;flex:1}
           <div class="mute" style="font-size:12px;margin:2px 0 8px">접속 링크 (사용자에게 공유)</div>
           <div class="link"><input class="field" id="rlink" readonly><button class="btn sm" id="copyBtn" type="button">복사</button></div>
           <button class="btn ghost" id="qrBtn" type="button" style="width:100%;margin-top:8px">QR 보이기 (전체화면)</button>
+          <button class="btn ghost" id="lobbyBtn" type="button" style="width:100%">← 방 목록으로 (방은 계속 운영됩니다)</button>
           <button class="btn danger" id="closeBtn" type="button" style="width:100%">채팅 종료 (모든 데이터 삭제)</button>
         </div>
       </section>
@@ -371,10 +372,16 @@ function forceClose(s) {
     종료하면 채팅·참가자·사진이 <b>모두 삭제</b>되고 되돌릴 수 없습니다. 사용량 기록은 유지됩니다.</div>
     <div class="note" style="margin-top:12px">계속하려면 방 이름을 그대로 입력하세요.</div>
     <input id="fcName" class="field" style="margin-top:8px;width:100%" placeholder="${esc(s.name)}" autocomplete="off">`,
-    [{ label: '취소', cls: 'ghost', fn: hideModal }, { label: '강제 종료', cls: 'danger', fn: async () => {
-      const { data, error } = await sb.rpc('claim_room', { p_room: s.room_id, p_force: true });
-      if (error || !data || !data.ok) { hideModal(); toast('이미 종료되었거나 처리할 수 없는 방입니다'); loadSlots(); return; }
-      await enterRoom(data.room); await doClose();
+    [{ label: '취소', cls: 'ghost', fn: hideModal }, { label: '다음', cls: 'danger', fn: () => {
+      showModal(`<h3>⚠ 마지막 확인</h3>
+        <div>정말 '<b>${esc(s.name)}</b>' 방(방 ${s.slot})을 <b>지금 바로 종료</b>할까요?<br>
+        접속 중인 <b>${s.online}명</b>은 즉시 채팅이 끊기고, 모든 채팅·참가자·사진이 삭제됩니다.<br><b>되돌릴 수 없습니다.</b></div>`,
+        [{ label: '아니요, 돌아가기', cls: 'ghost', fn: hideModal }, { label: '네, 강제 종료합니다', cls: 'danger', fn: async () => {
+          const b2 = $('modalBox').querySelectorAll('.acts .btn'); b2.forEach((x) => (x.disabled = true));
+          const { data, error } = await sb.rpc('claim_room', { p_room: s.room_id, p_force: true });
+          if (error || !data || !data.ok) { hideModal(); toast('이미 종료되었거나 처리할 수 없는 방입니다'); loadSlots(); return; }
+          await enterRoom(data.room); await doClose();
+        } }]);
     } }]);
   const go = $('modalBox').querySelectorAll('.acts .btn')[1], inp = $('fcName');
   go.disabled = true; inp.focus();
@@ -382,15 +389,20 @@ function forceClose(s) {
 }
 // 이 PC가 방의 운영자임을 서버에 알림(15초). 다른 PC가 강제로 이어받았으면 방에서 나옴.
 async function keepOwner() {
-  if (!room) return;
-  const { data, error } = await sb.rpc('touch_room', { p_room: room.id });
+  const rid = room ? room.id : heldId; if (!rid) return;
+  const { data, error } = await sb.rpc('touch_room', { p_room: rid });
   if (error) return;
   if (data === 'lost' || data === 'gone') {
-    await resetRoomView();
+    heldId = null; await resetRoomView();
     toast(data === 'lost' ? '다른 PC가 이 방을 이어받아 운영자에서 제외되었습니다' : '이 방은 이미 종료되었습니다', 6000);
     loadSlots();
   }
 }
+let heldId = null;   // 방 목록으로 잠시 나가 있어도 운영자 신호는 계속 보냄
+async function leaveToLobby() {
+  if (!room) return; heldId = room.id; await resetRoomView(); loadSlots();
+}
+$('lobbyBtn').onclick = leaveToLobby;
 async function resetRoomView() {
   try { if (chan) await sb.removeChannel(chan); } catch (_) {}
   try { if (photoChan) await sb.removeChannel(photoChan); } catch (_) {}
@@ -400,7 +412,7 @@ async function resetRoomView() {
   clearChat(); renderRoom();
 }
 async function enterRoom(r) {
-  room = r; renderRoom(); clearChat();
+  room = r; heldId = null; renderRoom(); clearChat();
   chan = sb.channel('room:' + room.id, { config: { broadcast: { self: false } } })
     .on('broadcast', { event: 'msg' }, ({ payload }) => {
       if (!payload || seen.has(payload.id)) return;
@@ -411,6 +423,7 @@ async function enterRoom(r) {
   photos = []; counted.clear(); renderGrid(); subscribePhotos(); loadPhotos();
 }
 async function loadMessages() {
+  if (!room) return;
   const { data } = await sb.from('messages').select('id,sender,nickname,body,created_at').eq('room_id', room.id).order('id').limit(500);
   (data || []).forEach((m) => addMsg({ id: m.id, sender: m.sender, nick: m.nickname, body: m.body, t: m.created_at }));
 }
@@ -578,6 +591,7 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 // ---------- 사진 모아보기 ----------
 function subscribePhotos() {
   if (!room) return;
+  if (!room) return;
   const rid = room.id;
   photoChan = sb.channel('admin-photos-' + rid)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'photos', filter: `room_id=eq.${rid}` }, async (p) => {
@@ -587,6 +601,7 @@ function subscribePhotos() {
     .subscribe();
 }
 async function loadPhotos() {
+  if (!room) return;
   if (!room) return;
   const rid = room.id;
   const { data, error } = await sb.from('photos').select('*').eq('room_id', rid).order('id', { ascending: false }).limit(1000);
@@ -719,6 +734,7 @@ async function listAll(prefix) {
 }
 async function wipePhotos(silent) {
   if (!room) return false;
+  if (!room) return;
   const rid = room.id;
   const btn = $('wipeBtn'); btn.disabled = true; const old = btn.textContent; btn.textContent = '삭제 중…';
   try {
