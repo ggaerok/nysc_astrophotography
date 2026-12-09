@@ -806,3 +806,6 @@ revoke all on function public.kick_participant(uuid, uuid)        from public, a
 grant execute on function public.kick_participant(uuid, uuid)     to authenticated;
 revoke all on function public.close_room(uuid)                    from public, anon;
 grant execute on function public.close_room(uuid)                 to authenticated;
+
+-- 사용량 초기화 기능은 사용하지 않음(여러 운영자가 공유하는 카운터 보호)
+revoke execute on function public.reset_usage() from public, anon, authenticated;
