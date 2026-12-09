@@ -101,6 +101,10 @@ header h1{font-size:19px;margin:0;flex:1}
 .th:hover .x,.th .x:focus{opacity:1}
 @media (hover:none){.th .x{opacity:1}}
 .slots{display:flex;flex-direction:column;gap:8px}
+.lobby{max-width:760px;margin:32px auto;padding:0 20px}
+.lobby h2{margin:0 0 14px;font-size:22px}
+.lobby .slot{padding:14px 16px}
+.lobby .slot .h{font-size:16px}
 .slot{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
 .slot .h{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:700}
 .slot .st{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:#eef1f5;color:var(--mute)}
@@ -155,6 +159,11 @@ header h1{font-size:19px;margin:0;flex:1}
     <span class="badge" id="badge">닫힘</span>
     <button class="btn ghost sm" id="logout" type="button">로그아웃</button>
   </header>
+  <div id="lobby" class="lobby" hidden>
+    <h2>채팅방 목록 <span class="mute" style="font-size:13px;font-weight:500">(최대 5개 · 단체 이름만 입력하면 열립니다)</span></h2>
+    <div id="slotBox" class="slots"></div>
+    <div class="mute" style="font-size:12px;margin-top:10px">창만 닫고 나간 방은 [강제 종료]로 정리할 수 있습니다. 5초마다 자동 갱신됩니다.</div>
+  </div>
   <div class="grid" id="layout">
     <!-- 왼쪽: 채팅방 / 사용량 (화살표로 접기/펼치기) -->
     <aside class="col">
@@ -162,7 +171,6 @@ header h1{font-size:19px;margin:0;flex:1}
       <div id="leftBody">
       <section class="card" id="roomCard">
         <h2 id="roomTitle">채팅방 (최대 5개)</h2>
-        <div id="slotBox" class="slots"></div>
         <div id="liveBox" hidden>
           <div style="font-size:17px;font-weight:700" id="rname"></div>
           <div class="mute" style="font-size:12px;margin:2px 0 8px">접속 링크 (사용자에게 공유)</div>
@@ -281,7 +289,7 @@ async function enterApp() {
 // ---------- 채팅방 ----------
 function renderRoom() {
   const on = !!room;
-  $('slotBox').hidden = on; $('liveBox').hidden = !on;
+  $('lobby').hidden = on; $('layout').hidden = !on; $('liveBox').hidden = !on;
   $('roomTitle').textContent = on ? `채팅방 · 방 ${room.slot}` : '채팅방 (최대 5개)';
   $('badge').textContent = on ? `방 ${room.slot} 운영 중` : '방 선택'; $('badge').classList.toggle('open', on);
   $('say').disabled = !on; $('sayBtn').disabled = !on; $('wipeBtn').disabled = !on;
