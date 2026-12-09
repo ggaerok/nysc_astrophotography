@@ -8,42 +8,45 @@
 <meta name="theme-color" content="#0a0e15">
 <title>채팅</title>
 <link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#0a0e15;--card:#121925;--ink:#e6ebf3;--mute:#8b97a9;--line:#232e40;--accent:#3b7cf6;--admin:#2fc27c;--danger:#ef5b5f;--soft:#1a2333;--field:#0d121b}
+:root{color-scheme:dark;--bg:#070a1c;--card:rgba(255,255,255,.08);--ink:#eef2ff;--mute:#b6bfdc;--line:rgba(255,255,255,.16);--accent:#6a8dff;--admin:#7ef0c0;--danger:#ff6b81;--soft:rgba(255,255,255,.1);--field:rgba(0,0,0,.35);--grad:linear-gradient(135deg,#5b8cff,#8a63ff)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{font:16px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;color:var(--ink);background:var(--bg);-webkit-text-size-adjust:100%;overscroll-behavior:none}
+body{font:16px/1.45 "Noto Sans KR","Noto Sans",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans","Malgun Gothic",system-ui,sans-serif;color:var(--ink);background:radial-gradient(ellipse 90% 50% at 20% 0%,#2a1b6e 0,transparent 60%),radial-gradient(ellipse 80% 50% at 90% 100%,#0f3a6e 0,transparent 60%),#070a1c;background-attachment:fixed;-webkit-text-size-adjust:100%;overscroll-behavior:none}
 button,input{font:inherit;color:inherit}
 .screen{min-height:100dvh;display:flex;flex-direction:column}
 .center{align-items:center;justify-content:center;text-align:center;padding:28px;gap:14px}
 .center h1{font-size:22px;margin:0}
 .center p{margin:0;color:var(--mute)}
-.card{width:100%;max-width:380px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:left}
+.card{width:100%;max-width:380px;background:var(--card);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:24px;padding:22px;display:flex;flex-direction:column;gap:12px;text-align:left}
 .card label{font-size:13px;font-weight:600;color:var(--mute);margin-bottom:-6px}
-.btn{white-space:nowrap;flex-shrink:0;min-height:48px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:600;padding:0 18px;cursor:pointer}
+.btn{white-space:nowrap;flex-shrink:0;min-height:48px;border:0;border-radius:999px;background:var(--grad);color:#fff;font-weight:700;padding:0 18px;cursor:pointer}
 .btn:disabled{opacity:.4}
-.field{min-height:48px;width:100%;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--field);outline:none}
+.field{min-height:48px;width:100%;border:1px solid var(--line);border-radius:14px;padding:0 14px;background:var(--field);outline:none}
 .field:focus{border-color:var(--accent)}
 .note{font-size:13px;color:var(--mute)}
 .err{font-size:13px;color:var(--danger);min-height:18px}
 /* chat */
 #chat{height:100dvh}
-.top{display:flex;align-items:center;gap:8px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:8px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--card);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .top .ttl{flex:1;min-width:0}
 .top .ttl b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top .ttl span{font-size:12px;color:var(--mute)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#51607a;margin-right:5px}
 .dot.on{background:#22c55e}
-.leave{white-space:nowrap;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--danger);font-weight:600}
+.leave{white-space:nowrap;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--soft);color:var(--danger);font-weight:700}
 #list{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch}
 .row{display:flex;flex-direction:column;max-width:82%}
 .row.mine{align-self:flex-end;align-items:flex-end}
 .row .who{font-size:12px;color:var(--mute);margin:0 4px 2px}
 .row .who.admin{color:var(--admin);font-weight:700}
-.bubble{padding:9px 13px;border-radius:16px;background:var(--soft);border:1px solid var(--line);word-break:break-word;white-space:pre-wrap}
-.mine .bubble{background:var(--accent);border-color:var(--accent);color:#fff}
-.admin .bubble{border-color:#1f6b47;background:#10281d}
+.bubble{padding:9px 14px;border-radius:18px;background:var(--soft);border:1px solid transparent;word-break:break-word;white-space:pre-wrap}
+.mine .bubble{background:var(--grad);color:#fff}
+.admin .bubble{border-color:rgba(126,240,192,.5);background:rgba(126,240,192,.12)}
 .bar{display:flex;gap:8px;align-items:center;padding:8px 10px;padding-bottom:calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line)}
 .bar form{display:flex;gap:8px;flex:1;min-width:0}
 .bar .field{min-height:44px}
@@ -53,7 +56,7 @@ button,input{font:inherit;color:inherit}
 .photo.off,.photo.locked{opacity:.45;pointer-events:none}
 .field:disabled{opacity:.55}
 .photo input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
-#toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#2b3a52;color:#fff;font-size:14px;padding:9px 14px;border-radius:10px;max-width:86%;text-align:center;z-index:5}
+#toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:rgba(40,48,100,.95);color:#fff;font-size:14px;padding:9px 16px;border-radius:999px;max-width:86%;text-align:center;z-index:5}
 .spin{width:26px;height:26px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:r 1s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
 </style>
