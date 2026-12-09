@@ -56,6 +56,15 @@ button,input{font:inherit;color:inherit}
 .photo.off,.photo.locked{opacity:.45;pointer-events:none}
 .field:disabled{opacity:.55}
 .photo input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#pv{position:fixed;inset:0;z-index:9;background:rgba(5,7,26,.82);display:flex;align-items:center;justify-content:center;padding:18px}
+#pv .pvbox{width:100%;max-width:380px;background:rgba(28,32,70,.96);border:1px solid var(--line);border-radius:24px;padding:18px;display:flex;flex-direction:column;gap:12px}
+#pv .pvt{font-weight:800;font-size:18px;text-align:center}
+#pv .pvimg{height:min(46dvh,360px);border-radius:16px;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;overflow:hidden;text-align:center;color:var(--mute);font-size:14px}
+#pv img{max-width:100%;max-height:100%;object-fit:contain}
+#pv .pvi{text-align:center;font-size:13px;color:var(--mute)}
+#pv .pva{display:flex;gap:10px}
+#pv .pva .btn{flex:1}
+.btn.ghost{background:var(--soft);border:1px solid var(--line)}
 #toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:rgba(40,48,100,.95);color:#fff;font-size:14px;padding:9px 16px;border-radius:999px;max-width:86%;text-align:center;z-index:5}
 .spin{width:26px;height:26px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:r 1s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
@@ -103,7 +112,7 @@ button,input{font:inherit;color:inherit}
       <label class="photo" id="photoBtn" title="사진 보내기(운영자에게만 전달)">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
         <span id="photoCnt">0/3</span>
-        <input type="file" id="file" accept="image/*">
+        <input type="file" id="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif">
       </label>
       <form id="form" autocomplete="off">
         <input class="field" id="msg" maxlength="300" placeholder="메시지 입력" enterkeyhint="send">
@@ -117,6 +126,14 @@ button,input{font:inherit;color:inherit}
     <p id="endMsg">참여해 주셔서 감사합니다. 이 창을 닫아 주세요.</p>
   </section>
 </main>
+<div id="pv" hidden>
+  <div class="pvbox">
+    <div class="pvt">이 사진을 보낼까요?</div>
+    <div class="pvimg"><img id="pvImg" alt=""><div id="pvFail" hidden>미리보기를 표시할 수 없어요<br>(그래도 보낼 수 있어요)</div></div>
+    <div class="pvi" id="pvInfo"></div>
+    <div class="pva"><button type="button" class="btn ghost" id="pvNo">취소</button><button type="button" class="btn" id="pvYes">보내기</button></div>
+  </div>
+</div>
 <div id="toast" hidden></div>
 
 <script src="/config.js"></script>
@@ -356,12 +373,33 @@ async function toJpeg(bmp, maxEdge, maxBytes, q) {
   throw new Error('compress');
 }
 
-$('file').addEventListener('change', async (e) => {
+// 사진을 고르면 바로 보내지 않고, 미리 보며 [보내기]/[취소]를 선택 (삼성 인터넷·사파리 모두 동일하게 동작)
+let pendingFile = null, pendingUrl = null;
+function closePv() { $('pv').hidden = true; if (pendingUrl) URL.revokeObjectURL(pendingUrl); pendingUrl = null; pendingFile = null; $('pvImg').removeAttribute('src'); }
+$('file').addEventListener('change', (e) => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
   if (photoOff) { toast('지금은 사진 전송이 중지되어 있어요'); return; }
   if (photoCount >= MAX_PHOTO) { toast(`사진은 ${MAX_PHOTO}장까지 보낼 수 있어요`); return; }
-  if (!/^image\//.test(f.type)) { toast('이미지 파일만 보낼 수 있어요'); return; }
+  const ext = ((f.name || '').split('.').pop() || '').toLowerCase();
+  if (/^(dng|raw|arw|cr2|cr3|nef|orf|rw2|raf|srw|pef)$/.test(ext)) { toast('RAW 파일은 보낼 수 없어요. 일반 사진(JPEG)으로 보내 주세요', 4500); return; }
+  if (!/^image\//.test(f.type) && !/^(jpe?g|png|webp|gif|bmp|heic|heif)$/.test(ext)) { toast('사진 파일(JPG, PNG 등)만 보낼 수 있어요', 3500); return; }
+  pendingFile = f; pendingUrl = URL.createObjectURL(f);
+  const im = $('pvImg'); $('pvFail').hidden = true; im.hidden = false;
+  im.onerror = () => { im.hidden = true; $('pvFail').hidden = false; };
+  im.src = pendingUrl;
+  $('pvInfo').textContent = `${(f.size / 1e6).toFixed(1)}MB · 보내기 전에 자동으로 줄여서 전송돼요 (남은 사진 ${MAX_PHOTO - photoCount}장)`;
+  $('pv').hidden = false;
+});
+$('pvNo').onclick = closePv;
+$('pv').addEventListener('click', (e) => { if (e.target === $('pv')) closePv(); });
+$('pvYes').onclick = () => {
+  const f = pendingFile; closePv(); if (!f) return;
+  if (photoOff) { toast('지금은 사진 전송이 중지되어 있어요'); return; }
+  if (photoCount >= MAX_PHOTO) { toast(`사진은 ${MAX_PHOTO}장까지 보낼 수 있어요`); return; }
+  sendPhoto(f);
+};
+async function sendPhoto(f) {
   $('photoBtn').classList.add('off'); toast('사진을 줄여서 보내는 중…', 15000);
   try {
     const bmp = await toBitmap(f);
@@ -384,9 +422,10 @@ $('file').addEventListener('change', async (e) => {
     if (t.includes('photo_limit')) { photoCount = MAX_PHOTO; store.set(`pc:${room.id}:${clientId}`, String(MAX_PHOTO)); toast(`사진은 ${MAX_PHOTO}장까지 보낼 수 있어요`); }
     else if (t.includes('photo_locked')) { photoOff = true; applyLocks(); toast('지금은 사진 전송이 중지되어 있어요', 3000); }
     else if (/row-level security|violates|not_participant|room_closed|Unauthorized/i.test(t)) { await loadFlags(); if (photoOff) toast('지금은 사진 전송이 중지되어 있어요', 3000); else beat(); }
+    else if (t.includes('compress')) toast('이 사진 형식은 변환할 수 없어요. JPEG나 PNG 사진을 보내 주세요', 4500);
     else toast('사진 전송에 실패했어요. 다시 시도해 주세요', 3500);
   } finally { updateQuota(); }
-});
+}
 
 // ---- 5) 종료 ----
 function end(title, msg) {
