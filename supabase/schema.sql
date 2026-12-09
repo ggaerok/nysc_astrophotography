@@ -809,3 +809,32 @@ grant execute on function public.close_room(uuid)                 to authenticat
 
 -- 사용량 초기화 기능은 사용하지 않음(여러 운영자가 공유하는 카운터 보호)
 revoke execute on function public.reset_usage() from public, anon, authenticated;
+
+-- v3.1: 운영자 이름 (방 목록 표시용)
+alter table public.rooms add column if not exists operator_name text not null default '';
+drop function if exists public.open_room(integer, text, text);
+create or replace function public.open_room(p_slot integer, p_name text, p_operator text, p_token text)
+returns json language plpgsql security definer set search_path to 'public' as $$
+declare
+  r  public.rooms;
+  nm text := btrim(coalesce(p_name, ''));
+  op text := btrim(coalesce(p_operator, ''));
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  if public.my_session() is null then raise exception 'no_session'; end if;
+  if p_slot is null or p_slot < 1 or p_slot > 5 then raise exception 'bad_slot'; end if;
+  if char_length(nm) < 1 or char_length(nm) > 50 then raise exception 'bad_name'; end if;
+  if char_length(op) < 1 or char_length(op) > 30 then raise exception 'bad_operator'; end if;
+  begin
+    insert into public.rooms (name, operator_name, token, slot, owner_session, owner_seen)
+    values (nm, op, p_token, p_slot::smallint, public.my_session(), now())
+    returning * into r;
+  exception when unique_violation then
+    raise exception 'slot_taken';
+  end;
+  return row_to_json(r);
+end;
+$$;
+revoke execute on function public.open_room(integer, text, text, text) from public, anon;
+grant execute on function public.open_room(integer, text, text, text) to authenticated;
+-- list_rooms()는 'operator' 필드를 추가로 반환 (라이브 DB의 정의가 최신)

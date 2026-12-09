@@ -160,7 +160,7 @@ header h1{font-size:19px;margin:0;flex:1}
     <button class="btn ghost sm" id="logout" type="button">로그아웃</button>
   </header>
   <div id="lobby" class="lobby" hidden>
-    <h2>채팅방 목록 <span class="mute" style="font-size:13px;font-weight:500">(최대 5개 · 단체 이름만 입력하면 열립니다)</span></h2>
+    <h2>채팅방 목록 <span class="mute" style="font-size:13px;font-weight:500">(최대 5개 · 단체명과 운영자 이름을 입력하면 열립니다)</span></h2>
     <div id="slotBox" class="slots"></div>
     <div class="mute" style="font-size:12px;margin-top:10px">창만 닫고 나간 방은 [강제 종료]로 정리할 수 있습니다. 5초마다 자동 갱신됩니다.</div>
   </div>
@@ -261,6 +261,7 @@ function toast(t, ms = 2600) { const e = $('toast'); e.textContent = t; e.hidden
 function fmtB(n) { if (n < 1e3) return n + ' B'; if (n < 1e6) return (n / 1e3).toFixed(1) + ' KB'; if (n < 1e9) return (n / 1e6).toFixed(1) + ' MB'; return (n / 1e9).toFixed(2) + ' GB'; }
 function pct(a, b) { return Math.min(999, (a / b) * 100); }
 function newToken() { const a = 'abcdefghijklmnopqrstuvwxyz0123456789'; const b = new Uint8Array(14); crypto.getRandomValues(b); return Array.from(b, (x) => a[x % 36]).join(''); }
+function mdhm(iso) { const d = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}/${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; }
 function hhmm(iso) { const d = iso ? new Date(iso) : new Date(); return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }); }
 
 // ---------- 로그인 ----------
@@ -291,8 +292,8 @@ async function enterApp() {
 function renderRoom() {
   const on = !!room;
   $('lobby').hidden = on; $('layout').hidden = !on; $('liveBox').hidden = !on;
-  $('roomTitle').textContent = on ? `채팅방 · 방 ${room.slot}` : '채팅방 (최대 5개)';
-  $('badge').textContent = on ? `방 ${room.slot} 운영 중` : '방 선택'; $('badge').classList.toggle('open', on);
+  $('roomTitle').textContent = on ? `채팅방 ${room.slot}` : '채팅방 (최대 5개)';
+  $('badge').textContent = on ? `채팅방 ${room.slot} 운영 중` : '채팅방 선택'; $('badge').classList.toggle('open', on);
   $('say').disabled = !on; $('sayBtn').disabled = !on; $('wipeBtn').disabled = !on;
   if (on) { $('rname').textContent = room.name; $('rlink').value = `${location.origin}/c/${room.token}`; }
 }
@@ -303,16 +304,17 @@ function buildSlots() {
   const box = $('slotBox'); box.replaceChildren();
   for (const n of [1, 2, 3, 4, 5]) {
     const el = document.createElement('div'); el.className = 'slot';
-    el.innerHTML = '<div class="h"><span>방 ' + n + '</span><span class="st"></span></div><div class="sub"></div><div class="row2"></div>';
+    el.innerHTML = '<div class="h"><span>채팅방 ' + n + '</span><span class="st"></span></div><div class="sub"></div><div class="row2"></div>';
     const row = el.querySelector('.row2');
-    const inp = document.createElement('input'); inp.className = 'field'; inp.maxLength = 50; inp.placeholder = '단체 이름';
+    const inp = document.createElement('input'); inp.className = 'field'; inp.maxLength = 50; inp.placeholder = '단체명';
+    const opi = document.createElement('input'); opi.className = 'field'; opi.maxLength = 30; opi.placeholder = '운영자 이름';
     const bt = document.createElement('button'); bt.type = 'button'; bt.className = 'btn sm';
     const bt2 = document.createElement('button'); bt2.type = 'button'; bt2.className = 'btn ghost sm'; bt2.textContent = '강제 이어받기'; bt2.hidden = true;
     const bt3 = document.createElement('button'); bt3.type = 'button'; bt3.className = 'btn danger sm'; bt3.textContent = '강제 종료'; bt3.hidden = true;
-    row.append(inp, bt, bt2, bt3);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); bt.click(); } });
+    row.append(inp, opi, bt, bt2, bt3);
+    for (const i of [inp, opi]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); bt.click(); } });
     box.append(el);
-    slotEls[n] = { el, st: el.querySelector('.st'), sub: el.querySelector('.sub'), inp, bt, bt2, bt3 };
+    slotEls[n] = { el, st: el.querySelector('.st'), sub: el.querySelector('.sub'), inp, opi, bt, bt2, bt3 };
   }
 }
 function renderSlots(list) {
@@ -320,14 +322,14 @@ function renderSlots(list) {
     const e = slotEls[s.slot]; if (!e) continue;
     const occ = !!s.room_id;
     e.el.classList.toggle('occ', occ);
-    e.inp.hidden = occ; e.sub.hidden = !occ; e.bt2.hidden = true; e.bt3.hidden = true; e.bt.disabled = false;
+    e.inp.hidden = occ; e.opi.hidden = occ; e.sub.hidden = !occ; e.bt2.hidden = true; e.bt3.hidden = true; e.bt.disabled = false;
     if (!occ) {
       e.st.textContent = '비어 있음';
       e.sub.textContent = '';
       e.bt.textContent = '열기'; e.bt.onclick = () => openSlot(s.slot);
     } else {
       e.st.textContent = s.mine ? '운영 중 (이 PC)' : s.owner_active ? '운영 중 (다른 PC)' : '운영자 없음';
-      e.sub.textContent = `${s.name} · 접속 ${s.online}명 · ${hhmm(s.created_at)} 시작`;
+      e.sub.textContent = `단체명 ${s.name} · 운영자 ${s.operator || '-'} · 참가자 ${s.online}명 · 개설 ${mdhm(s.created_at)}`;
       if (s.mine) { e.bt.textContent = '들어가기'; e.bt.onclick = () => takeRoom(s, false); }
       else if (s.owner_active) { e.bt.textContent = '다른 PC가 운영 중'; e.bt.disabled = true; e.bt.onclick = null; e.bt2.hidden = false; e.bt2.onclick = () => takeRoom(s, true); }
       else { e.bt.textContent = '이어받기'; e.bt.onclick = () => takeRoom(s, false); }
@@ -348,13 +350,14 @@ async function resumeOrList() {
   if (mine) await takeRoom(mine, false, true);       // 새로고침해도 내 방으로 복귀
 }
 async function openSlot(n) {
-  const e = slotEls[n]; const name = e.inp.value.trim();
-  if (!name) { toast('단체 이름을 입력하세요'); e.inp.focus(); return; }
+  const e = slotEls[n]; const name = e.inp.value.trim(), op = e.opi.value.trim();
+  if (!name) { toast('단체명을 입력하세요'); e.inp.focus(); return; }
+  if (!op) { toast('운영자 이름을 입력하세요'); e.opi.focus(); return; }
   e.bt.disabled = true;
-  const { data, error } = await sb.rpc('open_room', { p_slot: n, p_name: name, p_token: newToken() });
+  const { data, error } = await sb.rpc('open_room', { p_slot: n, p_name: name, p_operator: op, p_token: newToken() });
   e.bt.disabled = false;
   if (error) { toast(/slot_taken/.test(error.message || '') ? '방금 다른 PC가 이 번호를 열었습니다' : '채팅방을 열지 못했습니다: ' + (error.message || '')); loadSlots(); return; }
-  e.inp.value = ''; await enterRoom(data); toast(`방 ${n}이 열렸습니다. 링크를 공유하세요.`);
+  e.inp.value = ''; e.opi.value = ''; await enterRoom(data); toast(`채팅방 ${n}이 열렸습니다. 링크를 공유하세요.`);
 }
 async function takeRoom(s, force, silent) {
   if (force && !confirm(`'${s.name}' 방은 다른 PC가 운영 중입니다.\n이어받으면 그 PC는 이 방에서 제외됩니다. 계속할까요?`)) return;
@@ -367,14 +370,14 @@ async function takeRoom(s, force, silent) {
 // 운영자가 종료하지 않고 창을 닫은 방 등을, 다른 운영자가 일부러 강제 종료(방 이름을 직접 입력해야 진행)
 function forceClose(s) {
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  showModal(`<h3>방 ${s.slot} 강제 종료</h3>
+  showModal(`<h3>채팅방 ${s.slot} 강제 종료</h3>
     <div>'<b>${esc(s.name)}</b>' 방은 <b>${s.owner_active ? '다른 PC가 운영 중' : '운영자가 없는 상태'}</b>입니다 (접속 ${s.online}명).<br>
     종료하면 채팅·참가자·사진이 <b>모두 삭제</b>되고 되돌릴 수 없습니다. 사용량 기록은 유지됩니다.</div>
     <div class="note" style="margin-top:12px">계속하려면 방 이름을 그대로 입력하세요.</div>
     <input id="fcName" class="field" style="margin-top:8px;width:100%" placeholder="${esc(s.name)}" autocomplete="off">`,
     [{ label: '취소', cls: 'ghost', fn: hideModal }, { label: '다음', cls: 'danger', fn: () => {
       showModal(`<h3>⚠ 마지막 확인</h3>
-        <div>정말 '<b>${esc(s.name)}</b>' 방(방 ${s.slot})을 <b>지금 바로 종료</b>할까요?<br>
+        <div>정말 채팅방 ${s.slot} '<b>${esc(s.name)}</b>'을 <b>지금 바로 종료</b>할까요?<br>
         접속 중인 <b>${s.online}명</b>은 즉시 채팅이 끊기고, 모든 채팅·참가자·사진이 삭제됩니다.<br><b>되돌릴 수 없습니다.</b></div>`,
         [{ label: '아니요, 돌아가기', cls: 'ghost', fn: hideModal }, { label: '네, 강제 종료합니다', cls: 'danger', fn: async () => {
           const b2 = $('modalBox').querySelectorAll('.acts .btn'); b2.forEach((x) => (x.disabled = true));
