@@ -838,3 +838,152 @@ $$;
 revoke execute on function public.open_room(integer, text, text, text) from public, anon;
 grant execute on function public.open_room(integer, text, text, text) to authenticated;
 -- list_rooms()는 'operator' 필드를 추가로 반환 (라이브 DB의 정의가 최신)
+
+-- v3.2: 운영자 제어 (채팅 금지 / 사진 전송 중지 / 입장 금지 / 전체 퇴장)
+alter table public.rooms
+  add column if not exists chat_locked  boolean not null default false,
+  add column if not exists photo_locked boolean not null default false,
+  add column if not exists entry_locked boolean not null default false;
+alter table public.participants drop constraint if exists participants_status_check;
+alter table public.participants add constraint participants_status_check check (status = any (array['in','left','kicked','removed']));
+
+create or replace function public.send_message(p_room uuid, p_client uuid, p_body text)
+returns json language plpgsql security definer set search_path to 'public' as $$
+declare mid bigint; nick text;
+begin
+  if not public.is_room_open(p_room) then raise exception 'room_closed'; end if;
+  if exists (select 1 from public.rooms where id = p_room and chat_locked) then raise exception 'chat_locked'; end if;
+  insert into public.messages (room_id, client_id, sender, nickname, body)
+  values (p_room, p_client, 'user', '-', btrim(coalesce(p_body, '')))
+  returning id, nickname into mid, nick;
+  return json_build_object('id', mid, 'nick', nick);
+end;
+$$;
+
+create or replace function public.register_photo(p_room uuid, p_client uuid, p_path text, p_thumb text, p_size integer, p_tsize integer)
+returns void language plpgsql security definer set search_path to 'public' as $$
+declare prefix text := p_room::text || '/' || p_client::text || '/';
+begin
+  if not public.is_room_open(p_room) then raise exception 'room_closed'; end if;
+  if exists (select 1 from public.rooms where id = p_room and photo_locked) then raise exception 'photo_locked'; end if;
+  if left(p_path, length(prefix)) <> prefix or left(p_thumb, length(prefix)) <> prefix then
+    raise exception 'bad_path';
+  end if;
+  insert into public.photos (room_id, client_id, nickname, path, thumb_path, size_bytes, thumb_bytes)
+  values (p_room, p_client, '-', p_path, p_thumb, p_size, p_tsize);
+end;
+$$;
+
+create or replace function public.can_upload(p_room text, p_client text)
+returns boolean language plpgsql stable security definer set search_path to 'public' as $$
+begin
+  if p_room is null or p_client is null
+     or p_room   !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+     or p_client !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    return false;
+  end if;
+  return exists (
+    select 1 from public.participants pa join public.rooms r on r.id = pa.room_id
+    where pa.room_id = p_room::uuid and pa.client_id = p_client::uuid
+      and pa.status = 'in' and r.status = 'open' and not r.photo_locked
+  );
+end;
+$$;
+
+create or replace function public.heartbeat(p_room uuid, p_client uuid)
+returns text language plpgsql security definer set search_path to 'public' as $$
+declare st text;
+begin
+  if not public.is_room_open(p_room) then return 'closed'; end if;
+  select status into st from public.participants where room_id = p_room and client_id = p_client;
+  if st is null then return 'unknown'; end if;
+  if st = 'kicked' then return 'kicked'; end if;
+  if st = 'removed' then return 'removed'; end if;
+  update public.participants set last_seen = now(), status = 'in' where room_id = p_room and client_id = p_client;
+  return 'ok';
+end;
+$$;
+
+create or replace function public.join_room(p_room uuid, p_client uuid, p_affil text, p_name text)
+returns text language plpgsql security definer set search_path to 'public' as $$
+declare
+  a text := btrim(coalesce(p_affil, ''));
+  n text := btrim(coalesce(p_name, ''));
+  s public.app_settings;
+  online int;
+  admins int;
+  locked boolean;
+begin
+  if not public.is_room_open(p_room) then return 'closed'; end if;
+  if char_length(a) < 1 or char_length(a) > 20 or char_length(n) < 1 or char_length(n) > 20 then return 'invalid'; end if;
+  if p_client is null then return 'invalid'; end if;
+  if exists (
+    select 1 from public.participants
+    where room_id = p_room and status = 'kicked'
+      and (client_id = p_client or (lower(affiliation) = lower(a) and lower(name) = lower(n)))
+  ) then return 'kicked'; end if;
+  select entry_locked into locked from public.rooms where id = p_room;
+  if locked and not exists (
+    select 1 from public.participants where room_id = p_room and client_id = p_client and status in ('in','left')
+  ) then return 'locked'; end if;
+  select * into s from public.app_settings where id = 1;
+  select count(*) into online from public.participants
+    where status = 'in' and last_seen > now() - interval '60 seconds'
+      and not (room_id = p_room and client_id = p_client);
+  select greatest(1, count(*)) into admins from public.rooms
+    where status = 'open' and owner_seen > now() - interval '60 seconds';
+  if online + admins >= 200 or online >= s.max_online then return 'full'; end if;
+  insert into public.participants (room_id, client_id, affiliation, name)
+  values (p_room, p_client, a, n)
+  on conflict (room_id, client_id) do update
+    set affiliation = excluded.affiliation, name = excluded.name, status = 'in', last_seen = now()
+    where public.participants.status <> 'kicked';
+  insert into public.usage_monthly (month, peak_conn) values (public.cycle_key(), online + 1 + admins)
+  on conflict (month) do update
+    set peak_conn = greatest(public.usage_monthly.peak_conn, excluded.peak_conn);
+  return 'ok';
+end;
+$$;
+
+create or replace function public.room_flags(p_room uuid)
+returns json language sql stable security definer set search_path to 'public' as $$
+  select json_build_object('chat_locked', r.chat_locked, 'photo_locked', r.photo_locked)
+  from public.rooms r where r.id = p_room and r.status = 'open';
+$$;
+
+create or replace function public.set_room_flags(p_room uuid, p_chat boolean default null, p_photo boolean default null, p_entry boolean default null)
+returns json language plpgsql security definer set search_path to 'public' as $$
+declare r public.rooms;
+begin
+  if not public.is_room_owner(p_room) then raise exception 'forbidden'; end if;
+  update public.rooms set
+    chat_locked  = coalesce(p_chat,  chat_locked),
+    photo_locked = coalesce(p_photo, photo_locked),
+    entry_locked = coalesce(p_entry, entry_locked)
+  where id = p_room and status = 'open' returning * into r;
+  if not found then raise exception 'gone'; end if;
+  insert into public.usage_monthly (month, rt_messages) values (public.cycle_key(), public.room_recipients(p_room) + 1)
+  on conflict (month) do update set rt_messages = public.usage_monthly.rt_messages + excluded.rt_messages;
+  return json_build_object('chat_locked', r.chat_locked, 'photo_locked', r.photo_locked, 'entry_locked', r.entry_locked);
+end;
+$$;
+
+create or replace function public.kick_all(p_room uuid)
+returns integer language plpgsql security definer set search_path to 'public' as $$
+declare c integer;
+begin
+  if not public.is_room_owner(p_room) then raise exception 'forbidden'; end if;
+  update public.participants set status = 'removed' where room_id = p_room and status = 'in';
+  get diagnostics c = row_count;
+  insert into public.usage_monthly (month, rt_messages) values (public.cycle_key(), public.room_recipients(p_room) + 1)
+  on conflict (month) do update set rt_messages = public.usage_monthly.rt_messages + excluded.rt_messages;
+  return c;
+end;
+$$;
+
+revoke execute on function public.set_room_flags(uuid, boolean, boolean, boolean) from public, anon;
+grant  execute on function public.set_room_flags(uuid, boolean, boolean, boolean) to authenticated;
+revoke execute on function public.kick_all(uuid) from public, anon;
+grant  execute on function public.kick_all(uuid) to authenticated;
+revoke execute on function public.room_flags(uuid) from public;
+grant  execute on function public.room_flags(uuid) to anon, authenticated;
