@@ -299,10 +299,11 @@ function buildSlots() {
     const inp = document.createElement('input'); inp.className = 'field'; inp.maxLength = 50; inp.placeholder = '단체 이름';
     const bt = document.createElement('button'); bt.type = 'button'; bt.className = 'btn sm';
     const bt2 = document.createElement('button'); bt2.type = 'button'; bt2.className = 'btn ghost sm'; bt2.textContent = '강제 이어받기'; bt2.hidden = true;
-    row.append(inp, bt, bt2);
+    const bt3 = document.createElement('button'); bt3.type = 'button'; bt3.className = 'btn danger sm'; bt3.textContent = '강제 종료'; bt3.hidden = true;
+    row.append(inp, bt, bt2, bt3);
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); bt.click(); } });
     box.append(el);
-    slotEls[n] = { el, st: el.querySelector('.st'), sub: el.querySelector('.sub'), inp, bt, bt2 };
+    slotEls[n] = { el, st: el.querySelector('.st'), sub: el.querySelector('.sub'), inp, bt, bt2, bt3 };
   }
 }
 function renderSlots(list) {
@@ -310,7 +311,7 @@ function renderSlots(list) {
     const e = slotEls[s.slot]; if (!e) continue;
     const occ = !!s.room_id;
     e.el.classList.toggle('occ', occ);
-    e.inp.hidden = occ; e.sub.hidden = !occ; e.bt2.hidden = true; e.bt.disabled = false;
+    e.inp.hidden = occ; e.sub.hidden = !occ; e.bt2.hidden = true; e.bt3.hidden = true; e.bt.disabled = false;
     if (!occ) {
       e.st.textContent = '비어 있음';
       e.sub.textContent = '';
@@ -321,6 +322,7 @@ function renderSlots(list) {
       if (s.mine) { e.bt.textContent = '들어가기'; e.bt.onclick = () => takeRoom(s, false); }
       else if (s.owner_active) { e.bt.textContent = '다른 PC가 운영 중'; e.bt.disabled = true; e.bt.onclick = null; e.bt2.hidden = false; e.bt2.onclick = () => takeRoom(s, true); }
       else { e.bt.textContent = '이어받기'; e.bt.onclick = () => takeRoom(s, false); }
+      if (!s.mine) { e.bt3.hidden = false; e.bt3.onclick = () => forceClose(s); }   // 창만 닫고 떠난 방도 누구나 종료 가능
     }
   }
 }
@@ -352,6 +354,23 @@ async function takeRoom(s, force, silent) {
   if (!data.ok) { toast(data.reason === 'busy' ? '다른 PC가 운영 중입니다' : '이미 종료된 방입니다'); loadSlots(); return; }
   await enterRoom(data.room);
   if (!silent) toast('방을 이어받았습니다');
+}
+// 운영자가 종료하지 않고 창을 닫은 방 등을, 다른 운영자가 일부러 강제 종료(방 이름을 직접 입력해야 진행)
+function forceClose(s) {
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  showModal(`<h3>방 ${s.slot} 강제 종료</h3>
+    <div>'<b>${esc(s.name)}</b>' 방은 <b>${s.owner_active ? '다른 PC가 운영 중' : '운영자가 없는 상태'}</b>입니다 (접속 ${s.online}명).<br>
+    종료하면 채팅·참가자·사진이 <b>모두 삭제</b>되고 되돌릴 수 없습니다. 사용량 기록은 유지됩니다.</div>
+    <div class="note" style="margin-top:12px">계속하려면 방 이름을 그대로 입력하세요.</div>
+    <input id="fcName" class="field" style="margin-top:8px;width:100%" placeholder="${esc(s.name)}" autocomplete="off">`,
+    [{ label: '취소', cls: 'ghost', fn: hideModal }, { label: '강제 종료', cls: 'danger', fn: async () => {
+      const { data, error } = await sb.rpc('claim_room', { p_room: s.room_id, p_force: true });
+      if (error || !data || !data.ok) { hideModal(); toast('이미 종료되었거나 처리할 수 없는 방입니다'); loadSlots(); return; }
+      await enterRoom(data.room); await doClose();
+    } }]);
+  const go = $('modalBox').querySelectorAll('.acts .btn')[1], inp = $('fcName');
+  go.disabled = true; inp.focus();
+  inp.addEventListener('input', () => { go.disabled = inp.value.trim() !== s.name.trim(); });
 }
 // 이 PC가 방의 운영자임을 서버에 알림(15초). 다른 PC가 강제로 이어받았으면 방에서 나옴.
 async function keepOwner() {
