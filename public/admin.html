@@ -190,6 +190,12 @@ header h1{font-size:22px;margin:0;white-space:nowrap;letter-spacing:-.5px}
 #lbSide .hint{font-size:12.5px;color:var(--mute);line-height:1.6}
 #lbSide .push{margin-top:auto}
 #lbSide .btn.arc{background:linear-gradient(135deg,#2fa88a,#3b7cf6);border:0}
+#wov{position:fixed;inset:0;z-index:45;background:rgba(5,7,26,.8);display:flex;align-items:center;justify-content:center;padding:12px}
+#wov .wifi{position:relative;background:#fff;color:#1c2230;border-radius:24px;padding:22px 40px 28px;max-width:96vw;max-height:96vh;text-align:center;display:flex;flex-direction:column;align-items:center}
+#wov .wc{position:absolute;top:10px;right:12px;border:0;background:#eef0f5;width:40px;height:40px;border-radius:50%;font-size:24px;line-height:1;color:#556;cursor:pointer;padding:0}
+#wov .wt{font-size:clamp(22px,3.4vh,38px);font-weight:800;margin-bottom:10px}
+#wov .wq svg{display:block;width:min(56vh,80vw);height:min(56vh,80vw)}
+#wov .wl{font-size:clamp(22px,4vh,44px);font-weight:800;margin-top:14px;line-height:1.35}
 #modal{position:fixed;inset:0;background:rgba(5,7,26,.65);z-index:40;display:flex;align-items:center;justify-content:center;padding:20px}
 #modal[hidden]{display:none}
 #modal .box{background:rgba(24,28,62,.94);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:24px;max-width:460px;width:100%;padding:26px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
@@ -230,6 +236,7 @@ header h1{font-size:22px;margin:0;white-space:nowrap;letter-spacing:-.5px}
       <button class="btn" id="ctlPhoto" type="button"><span class="ic">📷</span>사진 전송</button>
       <button class="btn" id="ctlEntry" type="button"><span class="ic">🔒</span>입장</button>
       <button class="btn kick" id="ctlKick" type="button">🚪 전체 퇴장</button>
+      <button class="btn" id="ctlWifi" type="button" title="WIFI 안내 (QR)">📶 WIFI</button>
     </div>
     <span class="sp"></span>
     <span class="badge" id="badge">닫힘</span>
@@ -319,6 +326,15 @@ header h1{font-size:22px;margin:0;white-space:nowrap;letter-spacing:-.5px}
   </div>
 </div>
 
+<div id="wov" hidden>
+  <div class="wifi" role="dialog" aria-modal="true">
+    <button class="wc" id="wc" type="button" aria-label="닫기">×</button>
+    <div class="wt">📶 WIFI 안내</div>
+    <div class="wq" id="wqr"></div>
+    <div class="wl">네트워크 이름 : NYSC_WIFI</div>
+    <div class="wl">비밀번호 : kywa.nysc</div>
+  </div>
+</div>
 <div id="qr" hidden title="클릭하거나 Esc 로 닫기">
   <h2 id="qrName"></h2>
   <div class="qrbox" id="qrBox"></div>
@@ -746,6 +762,15 @@ async function openQr() {
   $('qr').hidden = false;
   try { if ($('qr').requestFullscreen && !document.fullscreenElement) await $('qr').requestFullscreen(); } catch (_) {}
 }
+// ---------- WIFI 안내 (nysc_survey 의 WIFI 버튼과 동일한 내용) ----------
+const WIFI_QR = 'WIFI:T:WPA;S:NYSC_WiFi;P:kywa.nysc;;';
+async function openWifi() {
+  try { await loadQrLib(); } catch (_) { toast('QR 라이브러리를 불러오지 못했습니다'); return; }
+  $('wqr').innerHTML = qrSvg(WIFI_QR); $('wov').hidden = false;
+}
+function closeWifi() { $('wov').hidden = true; }
+$('ctlWifi').onclick = openWifi; $('wc').onclick = closeWifi;
+$('wov').addEventListener('click', (e) => { if (e.target === $('wov')) closeWifi(); });
 function closeQr() {
   if ($('qr').hidden) return;
   $('qr').hidden = true;
@@ -753,7 +778,7 @@ function closeQr() {
 }
 $('qrBtn').onclick = openQr;
 $('qr').addEventListener('click', closeQr);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeQr(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeQr(); closeWifi(); } });
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) $('qr').hidden = true; });
 
 // ---------- 사진 모아보기 ----------
